@@ -44,6 +44,7 @@ jobs:
           "$SDKMANAGER" --install "build-tools;35.0.0"
 
       - name: Extract Source
+        shell: bash
         run: |
           test -f "MIRA-AI-V2-SOURCE (1).zip"
           unzip -t "MIRA-AI-V2-SOURCE (1).zip"
@@ -57,30 +58,32 @@ jobs:
         run: |
           mkdir -p "$HOME/.gradle"
           cat > "$HOME/.gradle/init.gradle" <<'GRADLE'
-          allprojects {
-              repositories {
-                  maven {
-                      name = "AliyunCentral"
-                      url = uri("https://maven.aliyun.com/repository/central")
-                  }
-                  maven {
-                      name = "HuaweiCloud"
-                      url = uri("https://repo.huaweicloud.com/repository/maven/")
-                  }
-                  google()
-                  mavenCentral()
-              }
-          }
-
           settingsEvaluated { settings ->
               settings.pluginManagement.repositories {
                   maven {
                       url = uri("https://maven.aliyun.com/repository/gradle-plugin")
                   }
                   maven {
+                      url = uri("https://maven.aliyun.com/repository/google")
+                  }
+                  maven {
                       url = uri("https://maven.aliyun.com/repository/central")
                   }
                   gradlePluginPortal()
+                  google()
+                  mavenCentral()
+              }
+
+              settings.dependencyResolutionManagement.repositories {
+                  maven {
+                      url = uri("https://maven.aliyun.com/repository/google")
+                  }
+                  maven {
+                      url = uri("https://maven.aliyun.com/repository/central")
+                  }
+                  maven {
+                      url = uri("https://repo.huaweicloud.com/repository/maven/")
+                  }
                   google()
                   mavenCentral()
               }
@@ -104,15 +107,19 @@ jobs:
               -Dorg.gradle.internal.http.connectionTimeout=60000 \
               -Dorg.gradle.internal.http.socketTimeout=60000 \
               clean assembleDebug --stacktrace; then
+              echo "APK BUILD COMMAND SUCCESSFUL"
               exit 0
             fi
 
+            echo "Attempt $attempt failed. Retrying..."
             sleep 60
           done
 
+          echo "ALL BUILD ATTEMPTS FAILED"
           exit 1
 
       - name: Verify APK
+        shell: bash
         run: |
           APK="source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
