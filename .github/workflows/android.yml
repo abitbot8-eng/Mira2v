@@ -33,23 +33,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Locate Android SDK
+      - name: Install Android SDK
         shell: bash
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
           test -n "$SDKMANAGER"
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-
-      - name: Install Android SDK
-        shell: bash
-        run: |
           yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" --install "platform-tools"
           "$SDKMANAGER" --install "platforms;android-35"
           "$SDKMANAGER" --install "build-tools;35.0.0"
 
-      - name: Extract MIRA Source
-        shell: bash
+      - name: Extract Source
         run: |
           test -f "MIRA-AI-V2-SOURCE (1).zip"
           unzip -t "MIRA-AI-V2-SOURCE (1).zip"
@@ -58,70 +52,67 @@ jobs:
           test -f source/MIRA-AI/gradlew
           test -f source/MIRA-AI/app/build.gradle.kts
 
-      - name: Fix Splash Screen Resources
+      - name: Configure Maven Mirrors
         shell: bash
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
+          mkdir -p "$HOME/.gradle"
+          cat > "$HOME/.gradle/init.gradle" <<'GRADLE'
+          allprojects {
+              repositories {
+                  maven {
+                      name = "AliyunCentral"
+                      url = uri("https://maven.aliyun.com/repository/central")
+                  }
+                  maven {
+                      name = "HuaweiCloud"
+                      url = uri("https://repo.huaweicloud.com/repository/maven/")
+                  }
+                  google()
+                  mavenCentral()
+              }
+          }
 
-          root = Path("source/MIRA-AI")
-          app = root / "app"
-          gradle_file = app / "build.gradle.kts"
-
-          if not gradle_file.exists():
-              raise SystemExit("ERROR: app/build.gradle.kts not found")
-
-          changed = 0
-          for xml in (app / "src").rglob("*.xml"):
-              content = xml.read_text(encoding="utf-8")
-              fixed = content.replace(
-                  "android:postSplashScreenTheme",
-                  "postSplashScreenTheme"
-              )
-              if fixed != content:
-                  xml.write_text(fixed, encoding="utf-8")
-                  changed += 1
-                  print("Fixed:", xml)
-
-          gradle = gradle_file.read_text(encoding="utf-8")
-
-          if "androidx.core:core-splashscreen" not in gradle:
-              match = re.search(r"(?m)^\s*dependencies\s*\{", gradle)
-              if not match:
-                  raise SystemExit(
-                      "ERROR: dependencies block not found in app/build.gradle.kts"
-                  )
-
-              gradle = (
-                  gradle[:match.end()]
-                  + '\n    implementation("androidx.core:core-splashscreen:1.2.0")'
-                  + gradle[match.end():]
-              )
-              gradle_file.write_text(gradle, encoding="utf-8")
-              print("Added AndroidX SplashScreen dependency")
-          else:
-              print("SplashScreen dependency already exists")
-
-          print("XML files patched:", changed)
-          PY
+          settingsEvaluated { settings ->
+              settings.pluginManagement.repositories {
+                  maven {
+                      url = uri("https://maven.aliyun.com/repository/gradle-plugin")
+                  }
+                  maven {
+                      url = uri("https://maven.aliyun.com/repository/central")
+                  }
+                  gradlePluginPortal()
+                  google()
+                  mavenCentral()
+              }
+          }
+          GRADLE
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
+      - name: Build APK
         working-directory: source/MIRA-AI
         shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=2 \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" \
-            -Dorg.gradle.internal.http.connectionTimeout=60000 \
-            -Dorg.gradle.internal.http.socketTimeout=60000 \
-            clean assembleDebug --stacktrace
+
+          for attempt in 1 2 3; do
+            echo "BUILD ATTEMPT $attempt"
+
+            if ./gradlew --no-daemon --max-workers=2 \
+              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000 \
+              clean assembleDebug --stacktrace; then
+              exit 0
+            fi
+
+            sleep 60
+          done
+
+          exit 1
 
       - name: Verify APK
-        shell: bash
         run: |
           APK="source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
