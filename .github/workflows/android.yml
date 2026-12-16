@@ -13,28 +13,45 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK Packages
+      - name: Locate Android SDK Manager
+        shell: bash
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found"
+            exit 1
+          fi
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "SDK manager found"
 
-      - name: Check Source ZIP
+      - name: Accept SDK Licenses
+        run: |
+          yes | "$SDKMANAGER" --licenses || true
+
+      - name: Install Android Packages
+        run: |
+          "$SDKMANAGER" --install "platform-tools"
+          "$SDKMANAGER" --install "platforms;android-35"
+          "$SDKMANAGER" --install "build-tools;35.0.0"
+
+      - name: Verify Source ZIP
         run: |
           test -f "MIRA-AI-V2-SOURCE (1).zip"
           unzip -t "MIRA-AI-V2-SOURCE (1).zip"
@@ -46,7 +63,7 @@ jobs:
           test -f source/MIRA-AI/gradlew
           test -f source/MIRA-AI/app/build.gradle.kts
 
-      - name: Build MIRA APK
+      - name: Build APK
         working-directory: source/MIRA-AI
         run: |
           chmod +x gradlew
@@ -54,7 +71,7 @@ jobs:
 
       - name: Verify APK
         run: |
-          ls -lh source/MIRA-AI/app/build/outputs/apk/debug/
+          find source/MIRA-AI/app/build/outputs/apk -name "*.apk"
           test -f source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK
