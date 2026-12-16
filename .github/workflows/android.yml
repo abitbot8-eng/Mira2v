@@ -22,7 +22,6 @@ jobs:
 
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
-      GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g"
 
     steps:
       - name: Checkout
@@ -38,10 +37,7 @@ jobs:
         shell: bash
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
-          if [ -z "$SDKMANAGER" ]; then
-            echo "Android SDK manager not found"
-            exit 1
-          fi
+          test -n "$SDKMANAGER"
           echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
 
       - name: Install Android SDK
@@ -62,31 +58,67 @@ jobs:
           test -f source/MIRA-AI/gradlew
           test -f source/MIRA-AI/app/build.gradle.kts
 
+      - name: Fix Splash Screen Resources
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("source/MIRA-AI")
+          app = root / "app"
+          gradle_file = app / "build.gradle.kts"
+
+          if not gradle_file.exists():
+              raise SystemExit("ERROR: app/build.gradle.kts not found")
+
+          changed = 0
+          for xml in (app / "src").rglob("*.xml"):
+              content = xml.read_text(encoding="utf-8")
+              fixed = content.replace(
+                  "android:postSplashScreenTheme",
+                  "postSplashScreenTheme"
+              )
+              if fixed != content:
+                  xml.write_text(fixed, encoding="utf-8")
+                  changed += 1
+                  print("Fixed:", xml)
+
+          gradle = gradle_file.read_text(encoding="utf-8")
+
+          if "androidx.core:core-splashscreen" not in gradle:
+              match = re.search(r"(?m)^\s*dependencies\s*\{", gradle)
+              if not match:
+                  raise SystemExit(
+                      "ERROR: dependencies block not found in app/build.gradle.kts"
+                  )
+
+              gradle = (
+                  gradle[:match.end()]
+                  + '\n    implementation("androidx.core:core-splashscreen:1.2.0")'
+                  + gradle[match.end():]
+              )
+              gradle_file.write_text(gradle, encoding="utf-8")
+              print("Added AndroidX SplashScreen dependency")
+          else:
+              print("SplashScreen dependency already exists")
+
+          print("XML files patched:", changed)
+          PY
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build APK with Retry
+      - name: Build Debug APK
         working-directory: source/MIRA-AI
         shell: bash
         run: |
           chmod +x gradlew
-
-          for attempt in 1 2 3 4 5; do
-            echo "BUILD ATTEMPT $attempt"
-
-            if ./gradlew --no-daemon --max-workers=2 \
-              -Dorg.gradle.internal.http.connectionTimeout=60000 \
-              -Dorg.gradle.internal.http.socketTimeout=60000 \
-              clean assembleDebug --stacktrace; then
-              exit 0
-            fi
-
-            if [ "$attempt" -lt 5 ]; then
-              sleep 45
-            fi
-          done
-
-          exit 1
+          ./gradlew --no-daemon --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" \
+            -Dorg.gradle.internal.http.connectionTimeout=60000 \
+            -Dorg.gradle.internal.http.socketTimeout=60000 \
+            clean assembleDebug --stacktrace
 
       - name: Verify APK
         shell: bash
