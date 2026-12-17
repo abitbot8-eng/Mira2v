@@ -1,11 +1,10 @@
 
-name: MIRA AI APK Build
+name: MIRA AI - Final APK Build
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
@@ -15,10 +14,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -27,46 +26,108 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK
+      - name: Install SDK Packages
         run: |
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Extract MIRA Source
+      - name: Extract Source
         run: |
           mkdir -p source
           unzip -o "MIRA-AI-V2-SOURCE (1).zip" -d source
-          find source -name gradlew -type f
+          test -f source/MIRA-AI/gradlew
 
-      - name: Fix SplashScreen Dependency
+      - name: Fix Android Resources and Kotlin
         run: |
-          FILE="source/MIRA-AI/app/src/main/res/values/themes.xml"
-          if [ -f "$FILE" ]; then
-            sed -i 's/android:postSplashScreenTheme/postSplashScreenTheme/g' "$FILE"
-          fi
+          python3 - <<'PY'
+          from pathlib import Path
 
-          GRADLE="source/MIRA-AI/app/build.gradle.kts"
-          if ! grep -q "core-splashscreen" "$GRADLE"; then
-            sed -i '/dependencies {/a\    implementation("androidx.core:core-splashscreen:1.2.0")' "$GRADLE"
-          fi
+          root = Path("source/MIRA-AI")
 
-      - name: Fix Missing dp Imports
-        run: |
-          for FILE in \
-            source/MIRA-AI/app/src/main/java/com/mira/ai/CodingScreen.kt \
-            source/MIRA-AI/app/src/main/java/com/mira/ai/FilesApps.kt; do
-            if [ -f "$FILE" ] && ! grep -q 'import androidx.compose.ui.unit.dp' "$FILE"; then
-              sed -i '1a import androidx.compose.ui.unit.dp' "$FILE"
-            fi
-          done
+          # Fix SplashScreen theme attribute
+          theme = root / "app/src/main/res/values/themes.xml"
+          if theme.exists():
+              s = theme.read_text()
+              s = s.replace("android:postSplashScreenTheme", "postSplashScreenTheme")
+              theme.write_text(s)
 
-      - name: Diagnose MiraEngine
-        run: |
-          FILE="$(find source -type f -name 'MiraEngine.kt' -print -quit)"
-          test -n "$FILE"
-          echo "===== $FILE lines 215-245 ====="
-          awk 'NR >= 215 && NR <= 245 { printf "%4d %s\n", NR, $0 }' "$FILE"
+          # Add SplashScreen dependency
+          gradle = root / "app/build.gradle.kts"
+          s = gradle.read_text()
+          dep = 'implementation("androidx.core:core-splashscreen:1.2.0")'
+          if "core-splashscreen" not in s:
+              if "dependencies {" not in s:
+                  raise SystemExit("Cannot find dependencies block")
+              s = s.replace("dependencies {", "dependencies {\n    " + dep, 1)
+          gradle.write_text(s)
 
-      - name: Build Debug APK
+          # Fix missing dp imports
+          for name in ["CodingScreen.kt", "FilesApps.kt"]:
+              matches = list(root.rglob(name))
+              for p in matches:
+                  s = p.read_text()
+                  imp = "import androidx.compose.ui.unit.dp"
+                  if imp not in s:
+                      lines = s.splitlines()
+                      package_line = next(
+                          (i for i, line in enumerate(lines) if line.startswith("package ")),
+                          -1
+                      )
+                      if package_line < 0:
+                          raise SystemExit(f"Package declaration missing: {p}")
+                      lines.insert(package_line + 1, "")
+                      lines.insert(package_line + 2, imp)
+                      s = "\n".join(lines) + "\n"
+                  p.write_text(s)
+
+          # Fix Kotlin inner class restriction in MiraEngine
+          files = list(root.rglob("MiraEngine.kt"))
+          if not files:
+              raise SystemExit("MiraEngine.kt not found")
+
+          p = files[0]
+          lines = p.read_text().splitlines()
+
+          speaker_index = next(
+              (i for i, line in enumerate(lines)
+               if "private inner class Speaker(" in line),
+              -1
+          )
+          item_index = next(
+              (i for i, line in enumerate(lines)
+               if "private class Item(" in line),
+              -1
+          )
+
+          if speaker_index < 0 or item_index < 0:
+              raise SystemExit("Expected Speaker/Item declarations not found")
+
+          # Remove the illegal nested class declaration
+          lines.pop(item_index)
+
+          # Recalculate Speaker location after removal
+          speaker_index = next(
+              i for i, line in enumerate(lines)
+              if "private inner class Speaker(" in line
+          )
+
+          # Insert the replacement class outside Speaker
+          lines.insert(
+              speaker_index,
+              "    private data class SpeakerItem(val text: String, val audio: Deferred<Audio?>)"
+          )
+
+          s = "\n".join(lines) + "\n"
+          s = s.replace("Channel<Item>(2)", "Channel<SpeakerItem>(2)")
+          s = s.replace("queue.send(Item(t, async {", "queue.send(SpeakerItem(t, async {")
+
+          if "Channel<Item>" in s or "private class Item(" in s:
+              raise SystemExit("Old Item declaration still remains")
+
+          p.write_text(s)
+          print("All source fixes applied.")
+          PY
+
+      - name: Build APK
         working-directory: source/MIRA-AI
         run: |
           chmod +x gradlew
@@ -79,11 +140,12 @@ jobs:
         run: |
           APK="$(find source/MIRA-AI/app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
           test -n "$APK"
-          echo "APK generated: $APK"
+          echo "APK verified: $APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MIRA-AI-APK
           path: source/MIRA-AI/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
           
