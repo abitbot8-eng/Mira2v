@@ -1,3 +1,4 @@
+
 name: MIRA AI APK Builder
 
 on:
@@ -30,7 +31,7 @@ jobs:
         with:
           packages: ''
 
-      - name: Install Android SDK packages
+      - name: Install SDK
         run: |
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
@@ -41,14 +42,77 @@ jobs:
           test -n "$PROJECT"
           echo "PROJECT_DIR=$(dirname "$PROJECT")" >> "$GITHUB_ENV"
 
-      - name: Fix dp Imports
+      - name: Fix Android Resources and Dependencies
         run: |
-          find source -type f \( -name "CodingScreen.kt" -o -name "FilesApps.kt" \) -print0 |
-          while IFS= read -r -d '' file; do
-            grep -q 'import androidx.compose.ui.unit.dp' "$file" ||
-              sed -i '/^import /a import androidx.compose.ui.unit.dp' "$file"
-            echo "Checked: $file"
-          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("source")
+
+          # Fix SplashScreen XML attribute
+          for p in root.rglob("*.xml"):
+              s = p.read_text(errors="ignore")
+              fixed = s.replace(
+                  "android:postSplashScreenTheme",
+                  "postSplashScreenTheme"
+              )
+              if fixed != s:
+                  p.write_text(fixed)
+                  print("Fixed:", p)
+
+          # Locate app Gradle file
+          files = list(root.rglob("app/build.gradle.kts"))
+          groovy = False
+
+          if not files:
+              files = list(root.rglob("app/build.gradle"))
+              groovy = True
+
+          if not files:
+              raise SystemExit("App Gradle file not found")
+
+          p = files[0]
+          s = p.read_text()
+
+          if "core-splashscreen" not in s:
+              match = re.search(r'\bdependencies\s*\{', s)
+              if not match:
+                  raise SystemExit("Dependencies block not found")
+
+              dep = (
+                  "    implementation('androidx.core:core-splashscreen:1.2.0')"
+                  if groovy else
+                  '    implementation("androidx.core:core-splashscreen:1.2.0")'
+              )
+
+              s = s[:match.end()] + "\n" + dep + s[match.end():]
+              p.write_text(s)
+
+          print("SplashScreen dependency added/checked:", p)
+
+          # Fix missing Compose dp imports
+          for name in ("CodingScreen.kt", "FilesApps.kt"):
+              for p in root.rglob(name):
+                  s = p.read_text()
+                  imp = "import androidx.compose.ui.unit.dp"
+
+                  if imp not in s:
+                      lines = s.splitlines()
+                      indexes = [
+                          i for i, line in enumerate(lines)
+                          if line.startswith("import ")
+                      ]
+
+                      if indexes:
+                          lines.insert(indexes[-1] + 1, imp)
+                      else:
+                          raise SystemExit("No imports found in " + str(p))
+
+                      p.write_text("\n".join(lines) + "\n")
+
+                  print("Checked dp import:", p)
+          PY
 
       - name: Build APK
         run: |
