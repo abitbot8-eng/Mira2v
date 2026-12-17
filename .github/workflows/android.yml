@@ -46,31 +46,53 @@ jobs:
       - name: Extract Source
         shell: bash
         run: |
-          test -f "MIRA-AI-V2-SOURCE (1).zip"
           unzip -t "MIRA-AI-V2-SOURCE (1).zip"
           mkdir -p source
           unzip -q -o "MIRA-AI-V2-SOURCE (1).zip" -d source
           test -f source/MIRA-AI/gradlew
           test -f source/MIRA-AI/app/build.gradle.kts
 
-      - name: Fix Splash Screen Resource
+      - name: Fix Splash Screen and Dependency
         shell: bash
         run: |
-          echo "Searching Android XML resources..."
-          COUNT=0
-          while IFS= read -r -d '' FILE; do
-            if grep -q 'android:postSplashScreenTheme' "$FILE"; then
-              sed -i 's/android:postSplashScreenTheme/postSplashScreenTheme/g' "$FILE"
-              echo "Fixed: $FILE"
-              COUNT=$((COUNT + 1))
-            fi
-          done < <(find source/MIRA-AI -type f -name '*.xml' -print0)
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-          echo "Files fixed: $COUNT"
-          if grep -RIn --include='*.xml' 'android:postSplashScreenTheme' source/MIRA-AI; then
-            echo "ERROR: Invalid splash attribute still exists."
-            exit 1
-          fi
+          root = Path("source/MIRA-AI")
+          gradle = root / "app/build.gradle.kts"
+
+          # Fix the incorrect Android namespace on the splash attribute.
+          for f in root.rglob("*.xml"):
+              content = f.read_text(errors="ignore")
+              fixed = content.replace(
+                  "android:postSplashScreenTheme",
+                  "postSplashScreenTheme"
+              )
+              if fixed != content:
+                  f.write_text(fixed)
+                  print("Fixed XML:", f)
+
+          # Add AndroidX SplashScreen dependency if missing.
+          content = gradle.read_text()
+
+          if "androidx.core:core-splashscreen" not in content:
+              match = re.search(r'\bdependencies\s*\{', content)
+              if not match:
+                  raise SystemExit("ERROR: dependencies block not found")
+              insert_at = match.end()
+              content = (
+                  content[:insert_at]
+                  + '\n    implementation("androidx.core:core-splashscreen:1.0.1")\n'
+                  + content[insert_at:]
+              )
+              gradle.write_text(content)
+              print("Added AndroidX SplashScreen dependency")
+          else:
+              print("SplashScreen dependency already exists")
+
+          print("Splash resource patch completed")
+          PY
 
       - name: Configure Maven Mirrors
         shell: bash
