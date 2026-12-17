@@ -53,6 +53,25 @@ jobs:
           test -f source/MIRA-AI/gradlew
           test -f source/MIRA-AI/app/build.gradle.kts
 
+      - name: Fix Splash Screen Resource
+        shell: bash
+        run: |
+          echo "Searching Android XML resources..."
+          COUNT=0
+          while IFS= read -r -d '' FILE; do
+            if grep -q 'android:postSplashScreenTheme' "$FILE"; then
+              sed -i 's/android:postSplashScreenTheme/postSplashScreenTheme/g' "$FILE"
+              echo "Fixed: $FILE"
+              COUNT=$((COUNT + 1))
+            fi
+          done < <(find source/MIRA-AI -type f -name '*.xml' -print0)
+
+          echo "Files fixed: $COUNT"
+          if grep -RIn --include='*.xml' 'android:postSplashScreenTheme' source/MIRA-AI; then
+            echo "ERROR: Invalid splash attribute still exists."
+            exit 1
+          fi
+
       - name: Configure Maven Mirrors
         shell: bash
         run: |
@@ -60,30 +79,17 @@ jobs:
           cat > "$HOME/.gradle/init.gradle" <<'GRADLE'
           settingsEvaluated { settings ->
               settings.pluginManagement.repositories {
-                  maven {
-                      url = uri("https://maven.aliyun.com/repository/gradle-plugin")
-                  }
-                  maven {
-                      url = uri("https://maven.aliyun.com/repository/google")
-                  }
-                  maven {
-                      url = uri("https://maven.aliyun.com/repository/central")
-                  }
+                  maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+                  maven { url = uri("https://maven.aliyun.com/repository/google") }
+                  maven { url = uri("https://maven.aliyun.com/repository/central") }
                   gradlePluginPortal()
                   google()
                   mavenCentral()
               }
-
               settings.dependencyResolutionManagement.repositories {
-                  maven {
-                      url = uri("https://maven.aliyun.com/repository/google")
-                  }
-                  maven {
-                      url = uri("https://maven.aliyun.com/repository/central")
-                  }
-                  maven {
-                      url = uri("https://repo.huaweicloud.com/repository/maven/")
-                  }
+                  maven { url = uri("https://maven.aliyun.com/repository/google") }
+                  maven { url = uri("https://maven.aliyun.com/repository/central") }
+                  maven { url = uri("https://repo.huaweicloud.com/repository/maven/") }
                   google()
                   mavenCentral()
               }
@@ -98,25 +104,11 @@ jobs:
         shell: bash
         run: |
           chmod +x gradlew
-
-          for attempt in 1 2 3; do
-            echo "BUILD ATTEMPT $attempt"
-
-            if ./gradlew --no-daemon --max-workers=2 \
-              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" \
-              -Dorg.gradle.internal.http.connectionTimeout=60000 \
-              -Dorg.gradle.internal.http.socketTimeout=60000 \
-              clean assembleDebug --stacktrace; then
-              echo "APK BUILD COMMAND SUCCESSFUL"
-              exit 0
-            fi
-
-            echo "Attempt $attempt failed. Retrying..."
-            sleep 60
-          done
-
-          echo "ALL BUILD ATTEMPTS FAILED"
-          exit 1
+          ./gradlew --no-daemon --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" \
+            -Dorg.gradle.internal.http.connectionTimeout=60000 \
+            -Dorg.gradle.internal.http.socketTimeout=60000 \
+            clean assembleDebug --stacktrace
 
       - name: Verify APK
         shell: bash
