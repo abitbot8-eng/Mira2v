@@ -50,7 +50,6 @@ jobs:
 
           root = Path("source")
 
-          # Fix SplashScreen XML attribute
           for p in root.rglob("*.xml"):
               s = p.read_text(errors="ignore")
               fixed = s.replace(
@@ -59,9 +58,7 @@ jobs:
               )
               if fixed != s:
                   p.write_text(fixed)
-                  print("Fixed:", p)
 
-          # Locate app Gradle file
           files = list(root.rglob("app/build.gradle.kts"))
           groovy = False
 
@@ -89,9 +86,6 @@ jobs:
               s = s[:match.end()] + "\n" + dep + s[match.end():]
               p.write_text(s)
 
-          print("SplashScreen dependency added/checked:", p)
-
-          # Fix missing Compose dp imports
           for name in ("CodingScreen.kt", "FilesApps.kt"):
               for p in root.rglob(name):
                   s = p.read_text()
@@ -104,15 +98,19 @@ jobs:
                           if line.startswith("import ")
                       ]
 
-                      if indexes:
-                          lines.insert(indexes[-1] + 1, imp)
-                      else:
-                          raise SystemExit("No imports found in " + str(p))
+                      if not indexes:
+                          raise SystemExit("Imports not found: " + str(p))
 
+                      lines.insert(indexes[-1] + 1, imp)
                       p.write_text("\n".join(lines) + "\n")
-
-                  print("Checked dp import:", p)
           PY
+
+      - name: Diagnose MiraEngine
+        run: |
+          FILE="$(find source -path '*/voice/MiraEngine.kt' -type f -print -quit)"
+          test -n "$FILE"
+          echo "===== MiraEngine.kt lines 215-245 ====="
+          nl -ba "$FILE" | sed -n '215,245'
 
       - name: Build APK
         run: |
@@ -121,6 +119,7 @@ jobs:
           ./gradlew --no-daemon --max-workers=2 clean assembleDebug --stacktrace
 
       - name: Verify APK
+        if: success()
         run: |
           APK="$(find "$PROJECT_DIR" -path '*/outputs/apk/debug/*.apk' -type f -print -quit)"
           test -n "$APK"
@@ -128,6 +127,7 @@ jobs:
           ls -lh "$APK"
 
       - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: MIRA-AI-APK
