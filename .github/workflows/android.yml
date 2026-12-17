@@ -11,17 +11,10 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: mira-apk-build
-  cancel-in-progress: true
-
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
 
     steps:
       - name: Checkout
@@ -33,117 +26,61 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK
-        shell: bash
-        run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
-          test -n "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" --install "platform-tools"
-          "$SDKMANAGER" --install "platforms;android-35"
-          "$SDKMANAGER" --install "build-tools;35.0.0"
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Extract Source
-        shell: bash
+      - name: Install SDK
         run: |
-          unzip -t "MIRA-AI-V2-SOURCE (1).zip"
-          mkdir -p source
+          yes | sdkmanager --licenses || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Extract ZIP
+        run: |
           unzip -q -o "MIRA-AI-V2-SOURCE (1).zip" -d source
           test -f source/MIRA-AI/gradlew
-          test -f source/MIRA-AI/app/build.gradle.kts
 
-      - name: Fix Splash Screen and Dependency
-        shell: bash
+      - name: Fix Missing dp Imports
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
-          root = Path("source/MIRA-AI")
-          gradle = root / "app/build.gradle.kts"
+          root = Path("source/MIRA-AI/app/src/main/java/com/mira/ai")
 
-          # Fix the incorrect Android namespace on the splash attribute.
-          for f in root.rglob("*.xml"):
-              content = f.read_text(errors="ignore")
-              fixed = content.replace(
-                  "android:postSplashScreenTheme",
-                  "postSplashScreenTheme"
-              )
-              if fixed != content:
-                  f.write_text(fixed)
-                  print("Fixed XML:", f)
+          for name in ["ui/CodingScreen.kt", "ui/FilesApps.kt"]:
+              p = root / name
+              s = p.read_text()
+              if "import androidx.compose.ui.unit.dp" not in s:
+                  lines = s.splitlines()
+                  indexes = [i for i, line in enumerate(lines) if line.startswith("import ")]
+                  if indexes:
+                      lines.insert(indexes[-1] + 1, "import androidx.compose.ui.unit.dp")
+                  else:
+                      raise SystemExit("Imports not found: " + name)
+                  p.write_text("\n".join(lines) + "\n")
+              print("Checked:", name)
 
-          # Add AndroidX SplashScreen dependency if missing.
-          content = gradle.read_text()
-
-          if "androidx.core:core-splashscreen" not in content:
-              match = re.search(r'\bdependencies\s*\{', content)
-              if not match:
-                  raise SystemExit("ERROR: dependencies block not found")
-              insert_at = match.end()
-              content = (
-                  content[:insert_at]
-                  + '\n    implementation("androidx.core:core-splashscreen:1.0.1")\n'
-                  + content[insert_at:]
-              )
-              gradle.write_text(content)
-              print("Added AndroidX SplashScreen dependency")
-          else:
-              print("SplashScreen dependency already exists")
-
-          print("Splash resource patch completed")
+          p = root / "voice/MiraEngine.kt"
+          lines = p.read_text().splitlines()
+          print("\n===== MiraEngine.kt lines 210-245 =====")
+          for i in range(209, min(245, len(lines))):
+              print(f"{i+1}: {lines[i]}")
+          print("===== END SOURCE CONTEXT =====")
           PY
-
-      - name: Configure Maven Mirrors
-        shell: bash
-        run: |
-          mkdir -p "$HOME/.gradle"
-          cat > "$HOME/.gradle/init.gradle" <<'GRADLE'
-          settingsEvaluated { settings ->
-              settings.pluginManagement.repositories {
-                  maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
-                  maven { url = uri("https://maven.aliyun.com/repository/google") }
-                  maven { url = uri("https://maven.aliyun.com/repository/central") }
-                  gradlePluginPortal()
-                  google()
-                  mavenCentral()
-              }
-              settings.dependencyResolutionManagement.repositories {
-                  maven { url = uri("https://maven.aliyun.com/repository/google") }
-                  maven { url = uri("https://maven.aliyun.com/repository/central") }
-                  maven { url = uri("https://repo.huaweicloud.com/repository/maven/") }
-                  google()
-                  mavenCentral()
-              }
-          }
-          GRADLE
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
         working-directory: source/MIRA-AI
-        shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=2 \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g" \
-            -Dorg.gradle.internal.http.connectionTimeout=60000 \
-            -Dorg.gradle.internal.http.socketTimeout=60000 \
-            clean assembleDebug --stacktrace
+          ./gradlew --no-daemon --max-workers=2 clean assembleDebug --stacktrace
 
       - name: Verify APK
-        shell: bash
         run: |
-          APK="source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
-          ls -lh "$APK"
+          test -s source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MIRA-AI-APK
           path: source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 7
           
