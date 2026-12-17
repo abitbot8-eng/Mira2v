@@ -1,26 +1,24 @@
 
-name: MIRA AI APK Builder
+name: MIRA AI APK Build
 
 on:
   workflow_dispatch:
   push:
-    paths:
-      - 'MIRA-AI-V2-SOURCE (1).zip'
-      - '.github/workflows/android.yml'
+    branches:
+      - main
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,108 +26,64 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: ''
 
-      - name: Install SDK
+      - name: Install Android SDK
         run: |
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Extract Source
+      - name: Extract MIRA Source
         run: |
-          unzip -q -o "MIRA-AI-V2-SOURCE (1).zip" -d source
-          PROJECT="$(find source -name gradlew -type f -print -quit)"
-          test -n "$PROJECT"
-          echo "PROJECT_DIR=$(dirname "$PROJECT")" >> "$GITHUB_ENV"
+          mkdir -p source
+          unzip -o "MIRA-AI-V2-SOURCE (1).zip" -d source
+          find source -name gradlew -type f
 
-      - name: Fix Android Resources and Dependencies
+      - name: Fix SplashScreen Dependency
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
+          FILE="source/MIRA-AI/app/src/main/res/values/themes.xml"
+          if [ -f "$FILE" ]; then
+            sed -i 's/android:postSplashScreenTheme/postSplashScreenTheme/g' "$FILE"
+          fi
 
-          root = Path("source")
+          GRADLE="source/MIRA-AI/app/build.gradle.kts"
+          if ! grep -q "core-splashscreen" "$GRADLE"; then
+            sed -i '/dependencies {/a\    implementation("androidx.core:core-splashscreen:1.2.0")' "$GRADLE"
+          fi
 
-          for p in root.rglob("*.xml"):
-              s = p.read_text(errors="ignore")
-              fixed = s.replace(
-                  "android:postSplashScreenTheme",
-                  "postSplashScreenTheme"
-              )
-              if fixed != s:
-                  p.write_text(fixed)
-
-          files = list(root.rglob("app/build.gradle.kts"))
-          groovy = False
-
-          if not files:
-              files = list(root.rglob("app/build.gradle"))
-              groovy = True
-
-          if not files:
-              raise SystemExit("App Gradle file not found")
-
-          p = files[0]
-          s = p.read_text()
-
-          if "core-splashscreen" not in s:
-              match = re.search(r'\bdependencies\s*\{', s)
-              if not match:
-                  raise SystemExit("Dependencies block not found")
-
-              dep = (
-                  "    implementation('androidx.core:core-splashscreen:1.2.0')"
-                  if groovy else
-                  '    implementation("androidx.core:core-splashscreen:1.2.0")'
-              )
-
-              s = s[:match.end()] + "\n" + dep + s[match.end():]
-              p.write_text(s)
-
-          for name in ("CodingScreen.kt", "FilesApps.kt"):
-              for p in root.rglob(name):
-                  s = p.read_text()
-                  imp = "import androidx.compose.ui.unit.dp"
-
-                  if imp not in s:
-                      lines = s.splitlines()
-                      indexes = [
-                          i for i, line in enumerate(lines)
-                          if line.startswith("import ")
-                      ]
-
-                      if not indexes:
-                          raise SystemExit("Imports not found: " + str(p))
-
-                      lines.insert(indexes[-1] + 1, imp)
-                      p.write_text("\n".join(lines) + "\n")
-          PY
+      - name: Fix Missing dp Imports
+        run: |
+          for FILE in \
+            source/MIRA-AI/app/src/main/java/com/mira/ai/CodingScreen.kt \
+            source/MIRA-AI/app/src/main/java/com/mira/ai/FilesApps.kt; do
+            if [ -f "$FILE" ] && ! grep -q 'import androidx.compose.ui.unit.dp' "$FILE"; then
+              sed -i '1a import androidx.compose.ui.unit.dp' "$FILE"
+            fi
+          done
 
       - name: Diagnose MiraEngine
         run: |
-          FILE="$(find source -path '*/voice/MiraEngine.kt' -type f -print -quit)"
+          FILE="$(find source -type f -name 'MiraEngine.kt' -print -quit)"
           test -n "$FILE"
-          echo "===== MiraEngine.kt lines 215-245 ====="
-          nl -ba "$FILE" | sed -n '215,245'
+          echo "===== $FILE lines 215-245 ====="
+          awk 'NR >= 215 && NR <= 245 { printf "%4d %s\n", NR, $0 }' "$FILE"
 
-      - name: Build APK
+      - name: Build Debug APK
+        working-directory: source/MIRA-AI
         run: |
-          chmod +x "$PROJECT_DIR/gradlew"
-          cd "$PROJECT_DIR"
-          ./gradlew --no-daemon --max-workers=2 clean assembleDebug --stacktrace
+          chmod +x gradlew
+          ./gradlew clean assembleDebug \
+            --no-daemon \
+            --stacktrace \
+            --max-workers=1
 
       - name: Verify APK
-        if: success()
         run: |
-          APK="$(find "$PROJECT_DIR" -path '*/outputs/apk/debug/*.apk' -type f -print -quit)"
+          APK="$(find source/MIRA-AI/app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
           test -n "$APK"
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          ls -lh "$APK"
+          echo "APK generated: $APK"
 
       - name: Upload APK
-        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: MIRA-AI-APK
-          path: ${{ env.APK_PATH }}
+          path: source/MIRA-AI/app/build/outputs/apk/debug/*.apk
           
