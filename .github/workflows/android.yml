@@ -1,4 +1,3 @@
-
 name: MIRA AI APK Builder
 
 on:
@@ -27,60 +26,46 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
-      - name: Install SDK
+      - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses || true
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Extract ZIP
+      - name: Extract Source
         run: |
           unzip -q -o "MIRA-AI-V2-SOURCE (1).zip" -d source
-          test -f source/MIRA-AI/gradlew
+          PROJECT="$(find source -name gradlew -type f -print -quit)"
+          test -n "$PROJECT"
+          echo "PROJECT_DIR=$(dirname "$PROJECT")" >> "$GITHUB_ENV"
 
-      - name: Fix Missing dp Imports
+      - name: Fix dp Imports
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          root = Path("source/MIRA-AI/app/src/main/java/com/mira/ai")
-
-          for name in ["ui/CodingScreen.kt", "ui/FilesApps.kt"]:
-              p = root / name
-              s = p.read_text()
-              if "import androidx.compose.ui.unit.dp" not in s:
-                  lines = s.splitlines()
-                  indexes = [i for i, line in enumerate(lines) if line.startswith("import ")]
-                  if indexes:
-                      lines.insert(indexes[-1] + 1, "import androidx.compose.ui.unit.dp")
-                  else:
-                      raise SystemExit("Imports not found: " + name)
-                  p.write_text("\n".join(lines) + "\n")
-              print("Checked:", name)
-
-          p = root / "voice/MiraEngine.kt"
-          lines = p.read_text().splitlines()
-          print("\n===== MiraEngine.kt lines 210-245 =====")
-          for i in range(209, min(245, len(lines))):
-              print(f"{i+1}: {lines[i]}")
-          print("===== END SOURCE CONTEXT =====")
-          PY
+          find source -type f \( -name "CodingScreen.kt" -o -name "FilesApps.kt" \) -print0 |
+          while IFS= read -r -d '' file; do
+            grep -q 'import androidx.compose.ui.unit.dp' "$file" ||
+              sed -i '/^import /a import androidx.compose.ui.unit.dp' "$file"
+            echo "Checked: $file"
+          done
 
       - name: Build APK
-        working-directory: source/MIRA-AI
         run: |
-          chmod +x gradlew
+          chmod +x "$PROJECT_DIR/gradlew"
+          cd "$PROJECT_DIR"
           ./gradlew --no-daemon --max-workers=2 clean assembleDebug --stacktrace
 
       - name: Verify APK
         run: |
-          test -s source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk
+          APK="$(find "$PROJECT_DIR" -path '*/outputs/apk/debug/*.apk' -type f -print -quit)"
+          test -n "$APK"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MIRA-AI-APK
-          path: source/MIRA-AI/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.APK_PATH }}
           
